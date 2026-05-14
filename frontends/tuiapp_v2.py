@@ -583,6 +583,16 @@ def _sidebar_last_user(sess: AgentSession) -> str:
     return ""
 
 
+# Textual 8.2.6 renamed _select_start to _select_state (SelectState.start.container).
+def _select_origin_widget(screen: Any) -> Any:
+    state = getattr(screen, "_select_state", None)
+    if state is not None:
+        start = getattr(state, "start", None)
+        return start.container if start is not None else None
+    legacy = getattr(screen, "_select_start", None)
+    return legacy[0] if legacy is not None else None
+
+
 def _sidebar_last_summary(sess: AgentSession) -> str:
     try:
         history = sess.agent.llmclient.backend.history
@@ -870,13 +880,7 @@ class GenericAgentTUI(App[None]):
             scroll_lines = app.SELECT_AUTO_SCROLL_LINES
 
             candidates = [select_widget]
-            # Textual 8.2.6 renamed _select_start to _select_state (SelectState.start.container).
-            select_state = getattr(screen, "_select_state", None)
-            if select_state is not None:
-                sw = select_state.start.container
-            else:
-                ss = getattr(screen, "_select_start", None)
-                sw = ss[0] if ss is not None else None
+            sw = _select_origin_widget(screen)
             if sw is not None and sw is not select_widget:
                 candidates.append(sw)
 
