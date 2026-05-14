@@ -1027,3 +1027,56 @@ def fast_ask(prompt, cfg_name):
     sess = resolve_session(cfg_name)
     if not sess: raise ValueError(f"fast_ask: '{cfg_name}' unsupported")
     return "".join(sess.raw_ask([{"role": "user", "content": prompt}]))
+
+class SmartRouter:
+    """根据用户查询自动分类任务复杂度，推荐 simple(flash) 或 complex(pro) 模型组。"""
+    
+    COMPLEX_KEYWORDS = [
+        '代码', '框架', '实现', '架构', '设计模式', '重构', '调试', '算法',
+        '数据库', 'SQL', 'API', '设计', '优化', '性能', '安全', '部署',
+        '测试', '单元测试', '集成', 'CI', 'CD', '并发', '线程', '异步',
+        '网络', '协议', '加密', '认证', '授权', '缓存', '索引', '事务',
+        'middleware', 'pipeline', 'workflow', 'orchestration', '微服务',
+        'docker', 'kubernetes', 'k8s', '容器', '编排',
+        'framework', 'architecture', 'refactor', '重构',
+        'code', 'programming', 'function', 'class', 'module',
+        'implement', 'implementation', 'design pattern',
+    ]
+    SIMPLE_KEYWORDS = [
+        '你好', 'hi', 'hello', '天气', '今天', '早上', '晚上', '下午',
+        '谢谢', '感谢', '再见', '拜拜', '嗯', '好', 'ok',
+        '名字', '你是谁', '你能做什么',
+    ]
+    
+    def __init__(self):
+        self.enabled = False
+    
+    def enable(self):
+        self.enabled = True
+    
+    def disable(self):
+        self.enabled = False
+    
+    def classify(self, query: str) -> str:
+        """返回 'simple' 或 'complex'"""
+        q = query.strip()
+        if not q:
+            return 'simple'
+        
+        # 长查询倾向于复杂
+        if len(q) > 100:
+            return 'complex'
+        
+        # 含代码块标记
+        if '```' in q or 'def ' in q or 'class ' in q or 'import ' in q:
+            return 'complex'
+        
+        # 复杂关键词匹配
+        q_lower = q.lower()
+        complex_score = sum(1 for kw in self.COMPLEX_KEYWORDS if kw.lower() in q_lower)
+        simple_score = sum(1 for kw in self.SIMPLE_KEYWORDS if kw.lower() in q_lower)
+        
+        if complex_score > simple_score:
+            return 'complex'
+        return 'simple'
+
