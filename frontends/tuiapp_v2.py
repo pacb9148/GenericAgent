@@ -1316,6 +1316,7 @@ COMMANDS = [
     ("/conductor", "[task]",           "调用 frontends/conductor.py 多 subagent 编排"),
     ("/scheduler", "",                 "多选启动/停止 reflect 任务（cron 由 reflect/scheduler.py 驱动）"),
     ("/continue", "[n|name]",         "列出 / 恢复历史会话"),
+    ("/todo",     "add|ls|run|del",  "个人 TODO 列表（持久化，run 自动清除）"),
     ("/resume",   "",                 "列出最近会话并恢复其中一个"),
     ("/cost",     "[all]",            "显示当前会话 token 用量（all = 所有会话）"),
     ("/export",   "clip|<file>|all",  "导出最后回复"),
@@ -1885,6 +1886,7 @@ class InputArea(TextArea):
         Binding("ctrl+j",      "newline", "Newline", show=False),
         Binding("ctrl+enter",  "newline", "Newline", show=False),
         Binding("shift+enter", "newline", "Newline", show=False),
+        Binding("ctrl+shift+c","copy_text", "Copy", show=False),
         Binding("ctrl+v",      "paste", "Paste", show=False),
         # macOS muscle-memory alias: most terminals swallow Cmd+V (forward via bracketed
         # paste → _on_paste); this only hits if the terminal forwards Cmd as a key.
@@ -2057,7 +2059,8 @@ class InputArea(TextArea):
         await super()._on_mouse_down(event)
 
     async def _on_click(self, event: events.Click) -> None:
-        if getattr(event, "button", 0) == 3 and not self.read_only:
+        if getattr(event, "button", 0) in (2, 3) and not self.read_only:
+            # button=2: middle-click paste; button=3: right-click paste
             self.action_paste()
             event.stop(); event.prevent_default()
 
@@ -2239,6 +2242,15 @@ class InputArea(TextArea):
                 event.stop(); event.prevent_default()
                 self.action_newline()
                 return
+
+        # Modified-enter newlines: handle explicitly (in addition to BINDINGS)
+        # because many terminals send \r for ctrl+enter/shift+enter too,
+        # making Textual see all three as plain "enter".
+        if event.key in ("ctrl+enter", "shift+enter", "ctrl+j"):
+            self._insert_via_keyboard("\n")
+            event.stop(); event.prevent_default()
+            return
+        if event.key == "enter":  # bare Enter = submit
             event.stop(); event.prevent_default()
             self.post_message(self.Submitted(self, self.text))
             return
@@ -2612,6 +2624,7 @@ class GenericAgentTUI(App[None]):
         # macOS muscle-memory aliases — only fire if the terminal forwards Cmd as a key
         # (Terminal.app / default iTerm2 swallow them; Ghostty / WezTerm / kitty can forward).
         Binding("cmd+c",      "handle_ctrl_c", "Stop/Quit", show=False, priority=True),
+        Binding("ctrl+shift+c","copy_selection","Copy", show=False),
         Binding("ctrl+n",     "new_session",   "New",   show=False),
         Binding("cmd+n",      "new_session",   "New",   show=False),
         Binding("ctrl+b",     "toggle_sidebar","Sidebar", show=False),
@@ -2677,6 +2690,7 @@ class GenericAgentTUI(App[None]):
             "stop": self._cmd_stop, "llm": self._cmd_llm, "export": self._cmd_export,
             "restore": self._cmd_restore, "btw": self._cmd_btw, "review": self._cmd_review,
             "continue": self._cmd_continue, "cost": self._cmd_cost,
+            "todo": self._cmd_todo,
             "reload-keys": self._cmd_reload_keys,
             # slash_cmds bundle — see frontends/slash_cmds.py for the prompt
             # bodies + reflect/scheduler discovery.  All but /scheduler are
@@ -3009,6 +3023,25 @@ class GenericAgentTUI(App[None]):
             self._rewind_timer = None
         try: self._refresh_bottombar()
         except Exception: pass
+
+    def action_copy_selection(self) -> None:
+        """Copy selected text to clipboard (Ctrl+Shift+C)."""
+        inp = self.query_one("#input", InputArea)
+        if self.focused is inp and inp.selected_text:
+            try: self.copy_to_clipboard(inp.selected_text)
+            except Exception: pass
+            self.notify("Copied input selection", timeout=1.5)
+            return
+        try:
+            text = self.screen.get_selected_text()
+        except Exception:
+            text = None
+        if text:
+            try: self.copy_to_clipboard(text)
+            except Exception: pass
+            self.notify("Copied selection", timeout=1.5)
+            return
+        self.notify("No selection. Use /export clip", timeout=2, severity="warning")
 
     def on_key(self, event: events.Key) -> None:
         if self._quit_armed and event.key not in ("ctrl+c", "cmd+c"):
@@ -4106,6 +4139,62 @@ class GenericAgentTUI(App[None]):
             self._refresh_all()
         self.call_after_refresh(_finish)
         return result.splitlines()[0] if result else "✅ 已恢复"
+
+    def _cmd_todo(self, args, raw):
+        from frontends import todo_cmd as _tc
+        sub = (args[0] if args else '').lower()
+        if sub == 'add' and len(args) >= 2:
+            text = ' '.join(args[1:])
+            _tc.add(text)
+            self._system(f"📝 已添加: {text}")
+        elif sub == 'ls':
+            items = _tc.list_all()
+            if not items:
+                self._system("📋 TODO 列表为空"); return
+            lines = [f"   {i+1}. {it['text']}  ({it['created']})" for i, it in enumerate(items)]
+            self._system("📋 TODO 列表:\n" + "\n".join(lines))
+        elif sub == 'run':
+            items = _tc.list_all()
+            if not items:
+                self._system("📋 TODO 列表为空"); return
+            choices = [(f"{i+1}. {it['text']}  ({it['created']})", i) for i, it in enumerate(items)]
+            msg = ChatMessage(
+                role="system", content="选择要执行的 TODO (↑/↓ 移动，→/Enter 确认，Esc 取消):",
+                kind="choice", choices=choices,
+                on_select=lambda idx: self._do_todo_run(idx),
+            )
+            self.current.messages.append(msg)
+            self._refresh_messages()
+        elif sub == 'del':
+            items = _tc.list_all()
+            if not items:
+                self._system("📋 TODO 列表为空"); return
+            choices = [(f"{i+1}. {it['text']}  ({it['created']})", i) for i, it in enumerate(items)]
+            msg = ChatMessage(
+                role="system", content="选择要删除的 TODO (↑/↓ 移动，→/Enter 确认，Esc 取消):",
+                kind="choice", choices=choices,
+                on_select=lambda idx: self._do_todo_del(idx),
+            )
+            self.current.messages.append(msg)
+            self._refresh_messages()
+        else:
+            self._system("用法: /todo add <内容> | ls | run | del")
+
+    def _do_todo_del(self, idx: int):
+        from frontends import todo_cmd as _tc
+        removed = _tc.remove(idx)
+        self._system(f"🗑 已删除: {removed}")
+
+    def _do_todo_run(self, idx: int):
+        from frontends import todo_cmd as _tc
+        items = _tc.list_all()
+        if idx >= len(items):
+            self._system("❌ TODO 索引无效"); return
+        text = items[idx]["text"]
+        _tc.remove(idx)
+        self.current._cmd_text = text
+        self._system(f"▶ 执行 TODO #{idx+1}: {text}")
+        self.call_after_refresh(lambda: self.submit_user_message(text))
 
     def _cmd_cost(self, args, raw):
         try:
