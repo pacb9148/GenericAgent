@@ -1,0 +1,61 @@
+
+import os
+
+def policy_danger_ask_user(turn, _plan, next_prompt):
+    """每75轮强制ask_user（非plan模式）"""
+    if turn % 75 == 0 and (not _plan):
+        return (
+            "\n\n[DANGER] 已连续执行第 " + str(turn) + " 轮。"
+            "必须总结情况进行ask_user，不允许继续重试。"
+        )
+    return ""
+
+
+def policy_danger_retry(turn, _plan, next_prompt):
+    """每7轮禁止无效重试"""
+    if turn % 7 == 0:
+        return (
+            "\n\n[DANGER] 已连续执行第 " + str(turn) + " 轮。禁止无效重试。"
+            "若无有效进展，必须切换策略：1. 探测物理边界 "
+            "2. 请求用户协助。如有需要，可调用 update_working_checkpoint "
+            "保存关键上下文。"
+        )
+    return ""
+
+
+def policy_inject_memory(turn, _plan, next_prompt):
+    """每10轮注入全局记忆"""
+    if turn % 10 == 0:
+        from ga import get_global_memory
+        return get_global_memory()
+    return ""
+
+
+def policy_plan_limit(turn, _plan, next_prompt):
+    """Plan模式上限检测"""
+    if _plan and turn >= 10 and turn % 5 == 0 and turn <= 110:
+        return (
+            "[Plan Hint] 正在计划模式。必须 file_read(" + str(_plan) + ") "
+            "确认当前步骤，回复开头引用：当前步骤：...\n\n"
+        )
+    if _plan and turn >= 120:
+        return (
+            "\n\n[DANGER] Plan模式已运行 " + str(turn) + " 轮，已达上限。"
+            "必须 ask_user 汇报进度并确认是否继续。"
+        )
+    return ""
+
+# Default turn policies that ship with the agent
+DEFAULT_TURN_POLICIES = [
+    policy_danger_ask_user,
+    policy_danger_retry,
+    policy_inject_memory,
+    policy_plan_limit,
+]
+
+def register_turn_policies(handler, policies=None):
+    """Register turn policies onto a GenericAgentHandler instance.
+    """
+    if policies is None:
+        policies = DEFAULT_TURN_POLICIES
+    handler._turn_policies = list(policies)
